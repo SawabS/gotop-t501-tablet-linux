@@ -1,5 +1,9 @@
 # Gotop `08f2:6811` Drawing Tablet Driver for Linux
 
+<p align="center">
+  <img src="docs/images/social-preview.png" width="820" alt="Drawing tablet driver for Linux: VINSA 1060 Plus, 10moons G10 / 1060 Plus, Multilaser MX002, Gotop T501. Full active area, 8192 pressure levels, all 12 express keys, Wayland + X11, no Rust needed.">
+</p>
+
 **Full-area, pressure-sensitive Linux support for the VINSA 1060 Plus, 10moons G10 / 1060 Plus, Multilaser MX002, Gotop T501 and other tablets built on the Gotop `08f2:6811` chip.**
 
 [![build](https://github.com/SawabS/gotop-t501-tablet-linux/actions/workflows/build.yml/badge.svg)](https://github.com/SawabS/gotop-t501-tablet-linux/actions/workflows/build.yml)
