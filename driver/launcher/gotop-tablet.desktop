@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Gotop Tablet Driver
+GenericName=Drawing Tablet Driver
+Comment=Start the userspace driver for VINSA 1060 Plus / 10moons / Gotop 08f2:6811 tablets
+Exec=sh -c 'systemctl --user start gotop-tablet.service || exec "$HOME/.local/bin/v1060p"'
+Icon=input-tablet
+Terminal=false
+StartupNotify=false
+Categories=Utility;Settings;HardwareSettings;
+Keywords=tablet;pen;drawing;vinsa;10moons;gotop;

@@ -13,14 +13,18 @@ pub struct PhysicalDevice {
 }
 
 impl PhysicalDevice {
-    pub fn new(vid: u16, pid: u16) -> Self {
-        let device = Self::get_target_device(vid, pid).expect("Error finding device.");
+    /// Finds and opens the tablet. Returns an error instead of panicking so the
+    /// caller can print a helpful message (device missing vs. permission denied)
+    /// and exit cleanly, letting systemd retry without producing core dumps.
+    pub fn try_new(vid: u16, pid: u16) -> Result<Self, RusbError> {
+        let device = Self::get_target_device(vid, pid)?;
+        let device_handle = device.open()?;
 
-        PhysicalDevice {
+        Ok(PhysicalDevice {
             endpoint_address: 0,
-            device_handle: device.open().expect("Error opening device."),
+            device_handle,
             device,
-        }
+        })
     }
 
     pub fn init(&mut self) -> &mut Self {

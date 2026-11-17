@@ -10,6 +10,56 @@ use evdev::{
     UinputAbsSetup,
 };
 
+/// Runtime configuration, read from environment variables so it can be set in
+/// the systemd unit (`systemctl --user edit gotop-tablet`) without recompiling.
+///
+/// | Variable                    | Values          | Default  |
+/// |-----------------------------|-----------------|----------|
+/// | `V1060P_MODE`               | tablet \| mouse | tablet   |
+/// | `V1060P_PRESSURE_THRESHOLD` | 0..=600         | 40       |
+/// | `V1060P_PRESSURE_SCALE`     | 1..=40          | 7        |
+pub struct Config {
+    pub start_in_mouse_mode: bool,
+    pub pressure_threshold: i32,
+    pub pressure_scale: i32,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let mode = std::env::var("V1060P_MODE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let start_in_mouse_mode = match mode.as_str() {
+            "" | "tablet" => false,
+            "mouse" => true,
+            other => {
+                eprintln!("Ignoring invalid V1060P_MODE={other:?} (expected tablet|mouse); using tablet");
+                false
+            }
+        };
+
+        Config {
+            start_in_mouse_mode,
+            pressure_threshold: Self::env_i32("V1060P_PRESSURE_THRESHOLD", 40, 0, 600),
+            pressure_scale: Self::env_i32("V1060P_PRESSURE_SCALE", 7, 1, 40),
+        }
+    }
+
+    fn env_i32(name: &str, default: i32, min: i32, max: i32) -> i32 {
+        match std::env::var(name) {
+            Ok(value) => match value.trim().parse::<i32>() {
+                Ok(n) if (min..=max).contains(&n) => n,
+                _ => {
+                    eprintln!("Ignoring invalid {name}={value:?} (expected {min}..={max}); using {default}");
+                    default
+                }
+            },
+            Err(_) => default,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct RawDataReader {
     pub data: Vec<u8>,
@@ -69,7 +119,11 @@ pub struct DeviceDispatcher {
     tablet_last_raw_pressed_buttons: u16,
     pen_last_raw_pressed_button: u8,
     tablet_button_id_to_key_code_map: HashMap<u8, Vec<Key>>,
-    _pen_button_id_to_key_code_map: HashMap<u8, Vec<Key>>,
+    pen_button_id_to_key_code_map: HashMap<u8, Vec<Key>>,
+
+    // Pressure curve (see normalize_pressure_mode), configurable via env.
+    pressure_threshold: i32,
+    pressure_scale: i32,
 
     // Tres dispositivos independientes para no confundir a Libinput/Wayland
     virtual_pen: VirtualDevice,
@@ -102,6 +156,8 @@ impl DeviceDispatcher {
     const HOLD: i32 = 2;
 
     pub fn new() -> Self {
+        let config = Config::from_env();
+
         let default_tablet_button_id_to_key_code_map: HashMap<u8, Vec<Key>> = [
             // --- FILA 1 ---
             (9, vec![Key::KEY_E]),          // "E" -> Borrador
@@ -164,14 +220,17 @@ impl DeviceDispatcher {
             tablet_last_raw_pressed_buttons: 0xFFFF,
             pen_last_raw_pressed_button: 0,
             tablet_button_id_to_key_code_map: default_tablet_button_id_to_key_code_map.clone(),
-            _pen_button_id_to_key_code_map: default_pen_button_id_to_key_code_map.clone(),
+            pen_button_id_to_key_code_map: default_pen_button_id_to_key_code_map.clone(),
+
+            pressure_threshold: config.pressure_threshold,
+            pressure_scale: config.pressure_scale,
 
             virtual_keyboard: Self::virtual_keyboard_builder(&all_keyboard_keys).expect("Error virtual_keyboard"),
             virtual_mouse: Self::virtual_mouse_builder().expect("Error virtual_mouse"),
             virtual_pen: Self::virtual_pen_builder().expect("Error virtual_pen"),
             was_touching: false,
 
-            is_mouse_mode: true,
+            is_mouse_mode: config.start_in_mouse_mode,
             last_x: 2048,
             last_y: 2048,
 
@@ -187,13 +246,6 @@ impl DeviceDispatcher {
 
 
 
-
-    pub fn syn(&mut self) -> Result<(), Error> {
-        let _ = self.virtual_keyboard.emit(&[InputEvent::new(EventType::SYNCHRONIZATION, Synchronization::SYN_REPORT.0, 0)]);
-        let _ = self.virtual_mouse.emit(&[InputEvent::new(EventType::SYNCHRONIZATION, Synchronization::SYN_REPORT.0, 0)]);
-        let _ = self.virtual_pen.emit(&[InputEvent::new(EventType::SYNCHRONIZATION, Synchronization::SYN_REPORT.0, 0)]);
-        Ok(())
-    }
 
     pub fn dispatch(&mut self, raw_data: &RawDataReader) {
         let current_raw_x = raw_data.x_axis();
@@ -406,9 +458,10 @@ impl DeviceDispatcher {
         }
 
         let normalized_pressure = if self.is_mouse_mode {
+            // Mouse mode: high threshold so hovering never clicks by accident.
             Self::normalize_pressure_mode(raw_data.pressure(), 300, 10)
         } else {
-            Self::normalize_pressure_mode(raw_data.pressure(), 20, 12)
+            Self::normalize_pressure_mode(raw_data.pressure(), self.pressure_threshold, self.pressure_scale)
         };
 
         // Aquí es donde se mueven y hacen click los dispositivos virtuales de evdev
@@ -526,7 +579,10 @@ impl DeviceDispatcher {
                 let target_click = if id == 6 { Key::BTN_RIGHT } else { Key::BTN_MIDDLE };
                 let _ = self.virtual_mouse.emit(&[InputEvent::new(EventType::KEY, target_click.code(), state)]);
             } else {
-                if let Some(keys) = self.tablet_button_id_to_key_code_map.get(&id) {
+                // Tablet mode: pen barrel buttons -> BTN_STYLUS / BTN_STYLUS2.
+                // (Upstream looked these up in the *express-key* map, emitting
+                // keys the virtual pen never registered, so they did nothing.)
+                if let Some(keys) = self.pen_button_id_to_key_code_map.get(&id) {
                     for key in keys {
                         let _ = self.virtual_pen.emit(&[InputEvent::new(EventType::KEY, key.code(), state)]);
                     }

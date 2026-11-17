@@ -2,7 +2,6 @@
 mod virtual_device;
 mod physical_device;
 
-use std::u16;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -64,6 +63,13 @@ fn init_i18n() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(parent) = executable.parent() {
             locale_roots.push(parent.join("locale"));
         }
+    }
+    // Per-user install location used by install.sh (~/.local/share/locale).
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    {
+        locale_roots.push(data_home.join("locale"));
     }
     locale_roots.push(PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -129,6 +135,31 @@ fn main() {
         );
     }
 
+    // 1. Open the physical tablet first, so a missing device or a permission
+    //    problem produces a clear message and a clean exit (no GTK/tray setup,
+    //    no panic/core dump). systemd restarts us until the tablet appears.
+    let mut physical_device = match PhysicalDevice::try_new(VID, PID) {
+        Ok(device) => device,
+        Err(rusb::Error::NoDevice) | Err(rusb::Error::NotFound) => {
+            eprintln!(
+                "{}",
+                gettext("Tablet 08f2:6811 not found. Is it plugged in? (check with: lsusb -d 08f2:6811)")
+            );
+            std::process::exit(1);
+        }
+        Err(rusb::Error::Access) => {
+            eprintln!(
+                "{}",
+                gettext("Permission denied opening the tablet. Install the udev rule (see README) and replug the tablet.")
+            );
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("{}", translated_format("Error opening the tablet: {}", e));
+            std::process::exit(1);
+        }
+    };
+
     // Inicializar GTK para evitar el pánico del hilo principal
     if let Err(e) = gtk::init() {
         eprintln!("{}", translated_format("Error initializing GTK: {}", e));
@@ -161,8 +192,8 @@ fn main() {
             Icon::from_rgba(vec![0; 4], 1, 1).unwrap()
         });
 
-    // 1. Inicialización de dispositivos físicos
-    let mut physical_device = PhysicalDevice::new(VID, PID);
+    // Claim the HID interfaces and switch the tablet out of its reduced
+    // "phone" area into full-area raw reporting mode.
     physical_device.init().set_full_mode();
 
     // Compartir el dispatcher en un Mutex seguro entre hilos
@@ -172,22 +203,28 @@ fn main() {
     // 2. HILO SECUNDARIO: Lector USB en segundo plano
     thread::spawn(move || {
         let mut data_reader = RawDataReader::new();
+        // read_interrupt() blocks until a packet arrives (timeout 0 = infinite in
+        // libusb). Every evdev emit() already appends its own SYN_REPORT.
         loop {
-            let mut read_at_least_one = false;
-
-            while let Ok(_) = physical_device.read_device_responses(&mut data_reader.data) {
-                if let Ok(mut disp) = dispatcher_clone.lock() {
-                    disp.dispatch(&data_reader);
+            match physical_device.read_device_responses(&mut data_reader.data) {
+                Ok(_) => {
+                    if let Ok(mut disp) = dispatcher_clone.lock() {
+                        disp.dispatch(&data_reader);
+                    }
                 }
-                read_at_least_one = true;
-            }
-
-            if read_at_least_one {
-                if let Ok(mut disp) = dispatcher_clone.lock() {
-                    let _ = disp.syn();
+                // Transient conditions: just read again.
+                Err(rusb::Error::Timeout)
+                | Err(rusb::Error::Interrupted)
+                | Err(rusb::Error::Overflow) => continue,
+                // Unplugged or broken: exit non-zero so systemd restarts the
+                // driver (it waits for the tablet to come back).
+                Err(e) => {
+                    eprintln!(
+                        "{}",
+                        translated_format("Tablet disconnected or USB error ({}). Exiting.", e)
+                    );
+                    std::process::exit(1);
                 }
-            } else {
-                thread::sleep(std::time::Duration::from_millis(5));
             }
         }
     });
@@ -197,14 +234,26 @@ fn main() {
 
     // Crear el menú contextual (Click derecho sobre el icono)
     let tray_menu = Menu::new();
+    // Start the tray in whatever mode the dispatcher was configured with
+    // (V1060P_MODE, default: tablet).
+    let initial_mouse_mode = dispatcher.lock().map(|d| d.is_mouse_mode).unwrap_or(false);
+
     let quit_item = MenuItem::new(gettext("Quit"), true, None);
-    let status_item = MenuItem::new(gettext("Mode: Mouse"), false, None);
+    let status_item = MenuItem::new(
+        gettext(if initial_mouse_mode { "Mode: Mouse" } else { "Mode: Tablet" }),
+        false,
+        None,
+    );
 
     tray_menu.append(&status_item).unwrap();
     tray_menu.append(&PredefinedMenuItem::separator()).unwrap();
     tray_menu.append(&quit_item).unwrap();
 
-    let icono_inicial = icono_raton.clone();
+    let icono_inicial = if initial_mouse_mode {
+        icono_raton.clone()
+    } else {
+        icono_tableta.clone()
+    };
 
     let mut tray_icon = Some(
         TrayIconBuilder::new()
@@ -219,13 +268,18 @@ fn main() {
     let menu_channel = MenuEvent::receiver();
 
     let dispatcher_ui = Arc::clone(&dispatcher);
-    let mut last_known_mode = true; // true = Ratón, false = Tableta
+    let mut last_known_mode = initial_mouse_mode; // true = Ratón, false = Tableta
 
-    event_loop.set_control_flow(ControlFlow::WaitUntil(
-        std::time::Instant::now() + std::time::Duration::from_millis(100)
-    ));
+    const UI_TICK: std::time::Duration = std::time::Duration::from_millis(100);
 
     event_loop.run(move |_event, event_loop| {
+        // Re-arm the timer on every iteration. Upstream set WaitUntil only once
+        // before run(); after that deadline passed, winit woke up continuously
+        // and the UI thread spun at ~100% CPU.
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            std::time::Instant::now() + UI_TICK,
+        ));
+
         // Ejecutar iteración del bucle principal de GTK para procesar eventos
         gtk::main_iteration_do(false);
 

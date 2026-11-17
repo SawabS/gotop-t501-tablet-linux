@@ -1,6 +1,7 @@
-# Excluir binarios y archivos temporales de compilación de Rust
+# Rust build output
 /driver/target/
 
-# Archivos ocultos o temporales del sistema operativo
+# OS / editor junk
 .DS_Store
-📋 *.bak
+*.bak
+*~
