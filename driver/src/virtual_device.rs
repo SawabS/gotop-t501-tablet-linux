@@ -314,6 +314,11 @@ impl DeviceDispatcher {
         !self.is_mouse_mode
     }
 
+    /// Mouse-mode speed as shown to the user (4–30%).
+    pub fn mouse_speed_percent(&self) -> u32 {
+        (self.mouse_area_scale * 100.0).round() as u32
+    }
+
     pub fn emit_tablet_key_event(&mut self, i: u8, raw_button_as_flags: u16) {
         let id_as_binary_mask = 1 << i;
         let is_pressed = (raw_button_as_flags & id_as_binary_mask) == 0;

@@ -220,7 +220,9 @@ stateDiagram-v2
     Mouse: [ and ] change pointer speed
 ```
 
-If your desktop shows tray icons, the icon switches between 🎨 and 🖱️ to show the current mode. Right-click it to quit.
+Switching modes shows a short **desktop notification** ("Mode: Tablet" / "Mode: Mouse"), and so does changing the mouse speed with **[** / **]**. This works on any desktop, with no extension needed. Each notification replaces the previous one, so pressing B several times doesn't pile them up. Turn them off with `V1060P_NOTIFY=0`.
+
+If your desktop also shows tray icons, the icon switches between 🎨 and 🖱️. Right-click it to quit.
 
 ---
 
@@ -250,6 +252,7 @@ Then `systemctl --user restart gotop-tablet`.
 | `V1060P_PRESSURE_REST` | 1000–2000 | `1550` | Raw sensor value with the pen in the air. **Lower it** if the pen draws while hovering |
 | `V1060P_PRESSURE_THRESHOLD` | 0–600 | `40` | Dead zone below `REST`. **Lower** = lighter touches register |
 | `V1060P_PRESSURE_SCALE` | 1–40 | `10` | Curve steepness. **Lower** = needs more force for full pressure. **Higher** = reaches full pressure sooner |
+| `V1060P_NOTIFY` | `0` / `1` | `1` | Desktop notification on mode / mouse-speed change |
 | `V1060P_DEBUG` | `1` | off | Print raw USB packets (see [Contributing](#contributing)) |
 
 How pressure is calculated (the sensor reads high in the air and drops as you press):
@@ -387,7 +390,8 @@ Start here; most problems show up in its output:
 | Light strokes don't register | Lower `V1060P_PRESSURE_THRESHOLD` (see [Configuration](#configuration)). |
 | Pen draws while hovering | Your sensor rests lower than 1550. Check the `p=` values from `scripts/capture-raw.sh` and set `V1060P_PRESSURE_REST` just below the lowest hover value. |
 | Express keys or B stop working | You're on an old build with the flood-filter bug. Rebuild from this repo. |
-| No tray icon on GNOME | GNOME needs the *AppIndicator and KStatusNotifierItem Support* extension. The driver works fine without it. |
+| No tray icon on GNOME | GNOME needs the *AppIndicator and KStatusNotifierItem Support* extension. It's optional: mode changes are also shown as notifications. |
+| No notification when pressing B | Check that notifications aren't muted (Do Not Disturb) and that `V1060P_NOTIFY` isn't `0`. The driver log says if no notification service was found. |
 | `[` / `]` type the wrong character | Keyboard layout differences; see the [layout notes](docs/UPSTREAM_README.md#-brush-size-button-configuration-----for-other-languages-français-deutsch-italiano). |
 | Build fails: `edition2024` / `feature not stabilized` | Your Rust is older than 1.85: `rustup update stable`. |
 | Build fails: `gtk+-3.0` / `xkbcommon` / `libusb-1.0` not found | Install the development packages from the manual install table. |
@@ -420,6 +424,7 @@ Compared with upstream `v3.0.2` (details in [CHANGELOG.md](CHANGELOG.md)):
 - **Pressure calibrated from real data.** Hardest press goes from about 45% to about 95%, and light strokes register sooner. See [Configuration](#configuration).
 - **No more pointer jump in mouse mode** after switching modes or lifting the pen and putting it down elsewhere.
 - **Fixed pen barrel buttons in tablet mode.** They were looked up in the express-key table and emitted keys the virtual pen never registered, so they did nothing. They now send `BTN_STYLUS` / `BTN_STYLUS2`.
+- **Desktop notifications** when B switches mode or [ / ] change mouse speed, so you can see what happened without a tray icon (GNOME has none by default).
 - **Raw debug mode** (`V1060P_DEBUG=1`) and a guided `scripts/capture-raw.sh`, for diagnosing problems and adding new models.
 - **Hot-plug and clean errors.** A missing tablet or permission problem gives a clear message and exit code 1 instead of a panic and core dump. Unplugging exits cleanly instead of silently retrying forever, so systemd restarts the driver.
 - **Starts in tablet mode** by default. Mode and pressure curve are configurable through `V1060P_*` environment variables.

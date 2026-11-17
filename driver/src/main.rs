@@ -1,4 +1,5 @@
 // VINSA 1060 Plus Linux Driver - src/main.rs (by feveal@hotmail.com)
+mod notify;
 mod virtual_device;
 mod physical_device;
 
@@ -325,6 +326,8 @@ fn main() {
 
     let dispatcher_ui = Arc::clone(&dispatcher);
     let mut last_known_mode = initial_mouse_mode; // true = Ratón, false = Tableta
+    let mut last_known_speed = dispatcher.lock().map(|d| d.mouse_speed_percent()).unwrap_or(0);
+    let mut notifier = notify::Notifier::new();
 
     const UI_TICK: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -339,10 +342,18 @@ fn main() {
         // Ejecutar iteración del bucle principal de GTK para procesar eventos
         gtk::main_iteration_do(false);
 
-        // Monitorear si el driver cambió de modo de forma interna
-        if let Ok(disp) = dispatcher_ui.lock() {
-            if disp.is_mouse_mode != last_known_mode {
-                last_known_mode = disp.is_mouse_mode;
+        // Monitorear si el driver cambió de modo de forma interna.
+        // Copy the state and release the lock before touching the tray or
+        // D-Bus, so a slow notification service can never stall pen input.
+        let state = dispatcher_ui
+            .lock()
+            .ok()
+            .map(|d| (d.is_mouse_mode, d.mouse_speed_percent()));
+
+        if let Some((mouse_mode, speed)) = state {
+            if mouse_mode != last_known_mode {
+                last_known_mode = mouse_mode;
+                last_known_speed = speed;
 
                 if let Some(ref mut ti) = tray_icon {
                     if last_known_mode {
@@ -353,6 +364,27 @@ fn main() {
                         let _ = ti.set_icon(Some(icono_tableta.clone()));
                     }
                 }
+
+                if last_known_mode {
+                    notifier.show(
+                        "input-mouse",
+                        &gettext("Mode: Mouse"),
+                        &translated_format("Relative pointer. [ and ] change speed ({}%).", speed),
+                    );
+                } else {
+                    notifier.show(
+                        "input-tablet",
+                        &gettext("Mode: Tablet"),
+                        &gettext("Absolute position with pressure."),
+                    );
+                }
+            } else if speed != last_known_speed {
+                last_known_speed = speed;
+                notifier.show(
+                    "input-mouse",
+                    &translated_format("Mouse speed: {}%", speed),
+                    &gettext("[ slower, ] faster (4–30%)."),
+                );
             }
         }
 

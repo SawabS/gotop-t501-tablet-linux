@@ -19,6 +19,7 @@ Based on [feveal/Tablet-VINSA-1060-Plus-Linux-Driver](https://github.com/feveal/
 ### Added
 - `V1060P_MODE`, `V1060P_PRESSURE_REST`, `V1060P_PRESSURE_THRESHOLD` and `V1060P_PRESSURE_SCALE` environment variables. Default mode is now **tablet**.
 - `V1060P_DEBUG=1` raw packet dump (all interrupt endpoints) and the guided `scripts/capture-raw.sh`.
+- Desktop notifications on mode switch and mouse-speed change via `org.freedesktop.Notifications` (gio D-Bus, no new dependency). They replace each other instead of stacking. `V1060P_NOTIFY=0` disables them.
 - Translations are also looked up in `$XDG_DATA_HOME/locale` (`~/.local/share/locale`).
 - `install.sh` / `uninstall.sh` (Fedora, Debian/Ubuntu, Arch, openSUSE).
 - systemd user service with automatic restart and udev-triggered start on plug-in.

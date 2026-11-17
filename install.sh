@@ -163,8 +163,8 @@ fi
 # ---------- 7. hints ----------
 step "Done"
 if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
-    echo "  GNOME: the tray icon only shows with the 'AppIndicator and KStatusNotifierItem Support'"
-    echo "  extension. The driver works without it."
+    echo "  GNOME: mode changes show as notifications. A tray icon additionally needs the"
+    echo "  'AppIndicator and KStatusNotifierItem Support' extension (optional)."
 fi
 cat <<EOF
   Status:     systemctl --user status $SERVICE_NAME
