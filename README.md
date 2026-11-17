@@ -79,7 +79,18 @@ Every tablet below reports USB ID **`08f2:6811`**. They share the chip and proto
 
 ## Install
 
-### Quick install (recommended)
+### Option A: prebuilt release (easiest, no Rust needed)
+
+```bash
+curl -LO https://github.com/SawabS/gotop-t501-tablet-linux/releases/latest/download/gotop-tablet-driver-x86_64-linux.tar.gz
+tar xzf gotop-tablet-driver-x86_64-linux.tar.gz
+cd gotop-tablet-driver-x86_64-linux
+./install.sh
+```
+
+Works on x86_64 distros with glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch, openSUSE Leap 15.5+ and most others from 2022 on. You can also download it from the [Releases page](https://github.com/SawabS/gotop-t501-tablet-linux/releases).
+
+### Option B: build from source
 
 ```bash
 git clone https://github.com/SawabS/gotop-t501-tablet-linux.git
@@ -87,18 +98,25 @@ cd gotop-t501-tablet-linux
 ./install.sh
 ```
 
-Then **unplug and replug the tablet once**. Done. The driver starts automatically at every login and whenever you plug the tablet in.
+This needs Rust 1.85+ and installs the build dependencies for you. Use it on older distros, other CPU architectures, or if you want to change the code.
+
+---
+
+With either option, **unplug and replug the tablet once** afterwards. Done. The driver starts automatically at every login and whenever you plug the tablet in.
 
 Run `install.sh` as your **normal user**. It asks for `sudo` only for the two system files.
 
 ```mermaid
 flowchart TD
     A["./install.sh"] --> B{"Tablet<br/>plugged in?"}
-    B -->|"yes or no<br/>(only a warning)"| C["Install packages<br/>dnf / apt / pacman / zypper"]
+    B -->|"yes or no<br/>(only a warning)"| P{"Prebuilt binary<br/>in bin/?"}
+    P -->|"yes (release)"| R["Install tray library,<br/>check required libraries"]
+    P -->|"no (git clone)"| C["Install build packages<br/>dnf / apt / pacman / zypper"]
     C --> D{"Rust >= 1.85?"}
-    D -->|no| X["Stop: install Rust<br/>from rustup.rs"]
+    D -->|no| X["Stop: install Rust<br/>or use a release"]
     D -->|yes| E["cargo build --release --locked"]
     E --> F["~/.local/bin/v1060p<br/>+ translations + app launcher"]
+    R --> F
     F --> G["sudo: udev rule<br/>/etc/udev/rules.d/70-gotop-tablet.rules"]
     G --> H["sudo: autoload uinput<br/>/etc/modules-load.d/"]
     H --> I["systemd user service<br/>enabled and started"]

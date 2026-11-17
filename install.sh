@@ -22,6 +22,10 @@ MODULES_CONF="gotop-tablet-uinput.conf"
 VID_PID="08f2:6811"
 MIN_RUST="1.85"   # Cargo.toml uses edition 2024
 
+# Release tarballs ship a prebuilt binary in bin/; a git clone builds from source.
+PREBUILT_BIN="$REPO_DIR/bin/$BIN_NAME"
+if [ -x "$PREBUILT_BIN" ]; then PREBUILT=1; else PREBUILT=0; fi
+
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -62,7 +66,31 @@ else
 fi
 
 # ---------- 1. dependencies ----------
-if [ "$DO_DEPS" -eq 1 ]; then
+if [ "$DO_DEPS" -eq 1 ] && [ "$PREBUILT" -eq 1 ]; then
+    # Prebuilt: GTK3, libxkbcommon and libusb are on every desktop already;
+    # only the tray-icon library is commonly missing.
+    step "Installing runtime dependency (tray icon library)"
+    if command -v dnf >/dev/null; then
+        PM=(sudo dnf install -y); PKGS=(libappindicator-gtk3)
+    elif command -v apt-get >/dev/null; then
+        PM=(sudo apt-get install -y); PKGS=(libayatana-appindicator3-1)
+    elif command -v pacman >/dev/null; then
+        PM=(sudo pacman -S --needed --noconfirm); PKGS=(libappindicator-gtk3)
+    elif command -v zypper >/dev/null; then
+        PM=(sudo zypper install -y); PKGS=(libappindicator3-1)
+    else
+        PM=(); warn "Unknown package manager. Install libayatana-appindicator3 (or libappindicator3) yourself."
+    fi
+    if [ "${#PM[@]}" -gt 0 ]; then
+        echo "  ${PM[*]} ${PKGS[*]}"
+        if confirm "Install it?"; then
+            "${PM[@]}" "${PKGS[@]}" || die "Package installation failed."
+            ok "Runtime dependency installed"
+        else
+            warn "Skipped. The driver won't start without an appindicator library."
+        fi
+    fi
+elif [ "$DO_DEPS" -eq 1 ]; then
     step "Installing build and runtime dependencies"
     if command -v dnf >/dev/null; then
         PM=(sudo dnf install -y)
@@ -92,25 +120,40 @@ if [ "$DO_DEPS" -eq 1 ]; then
     fi
 fi
 
-# ---------- 2. Rust toolchain ----------
-step "Checking the Rust toolchain (need >= $MIN_RUST)"
-if [ -f "$HOME/.cargo/env" ]; then
-    # shellcheck source=/dev/null
-    . "$HOME/.cargo/env"
-fi
-command -v cargo >/dev/null || die "cargo not found. Install Rust from https://rustup.rs (or your distro's 'cargo' package if it is >= $MIN_RUST)."
-RUST_VER="$(rustc --version | awk '{print $2}')"
-version_ge "$RUST_VER" "$MIN_RUST" || die "rustc $RUST_VER is too old (need >= $MIN_RUST). Run: rustup update stable"
-ok "rustc $RUST_VER"
+if [ "$PREBUILT" -eq 1 ]; then
+    # ---------- 2+3. prebuilt binary: check it can run here ----------
+    step "Using the prebuilt driver ($(cat "$REPO_DIR/VERSION" 2>/dev/null || echo "release build"))"
+    if command -v ldd >/dev/null; then
+        missing="$(ldd "$PREBUILT_BIN" 2>&1 | grep -E 'not found' || true)"
+        if [ -n "$missing" ]; then
+            printf '%s\n' "$missing" | sed 's/^/    /'
+            die "Missing system libraries (above). Install them, or build from source: git clone the repo and run ./install.sh"
+        fi
+    fi
+    ok "All required libraries found"
+    SRC_BIN="$PREBUILT_BIN"
+else
+    # ---------- 2. Rust toolchain ----------
+    step "Checking the Rust toolchain (need >= $MIN_RUST)"
+    if [ -f "$HOME/.cargo/env" ]; then
+        # shellcheck source=/dev/null
+        . "$HOME/.cargo/env"
+    fi
+    command -v cargo >/dev/null || die "cargo not found. Install Rust from https://rustup.rs, or use a prebuilt release instead (see README)."
+    RUST_VER="$(rustc --version | awk '{print $2}')"
+    version_ge "$RUST_VER" "$MIN_RUST" || die "rustc $RUST_VER is too old (need >= $MIN_RUST). Run: rustup update stable"
+    ok "rustc $RUST_VER"
 
-# ---------- 3. build ----------
-step "Building the driver (release)"
-( cd "$DRIVER_DIR" && cargo build --release --locked )
-ok "Built $DRIVER_DIR/target/release/$BIN_NAME"
+    # ---------- 3. build ----------
+    step "Building the driver (release)"
+    ( cd "$DRIVER_DIR" && cargo build --release --locked )
+    ok "Built $DRIVER_DIR/target/release/$BIN_NAME"
+    SRC_BIN="$DRIVER_DIR/target/release/$BIN_NAME"
+fi
 
 # ---------- 4. install user files ----------
 step "Installing driver to $BIN_DIR"
-install -Dm755 "$DRIVER_DIR/target/release/$BIN_NAME" "$BIN_DIR/$BIN_NAME"
+install -Dm755 "$SRC_BIN" "$BIN_DIR/$BIN_NAME"
 for mo in "$DRIVER_DIR"/locale/*/LC_MESSAGES/"$BIN_NAME".mo; do
     [ -e "$mo" ] || continue
     lang="$(basename "$(dirname "$(dirname "$mo")")")"

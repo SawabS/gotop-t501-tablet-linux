@@ -9,6 +9,7 @@ set -u
 LOG="${1:-$HOME/tablet-raw.log}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="$REPO_DIR/driver/target/release/v1060p"
+[ -x "$BIN" ] || BIN="$REPO_DIR/bin/v1060p"          # release tarball
 [ -x "$BIN" ] || BIN="$HOME/.local/bin/v1060p"
 [ -x "$BIN" ] || { echo "Driver binary not found. Build it first (cd driver && cargo build --release)." >&2; exit 1; }
 SERVICE=gotop-tablet.service
