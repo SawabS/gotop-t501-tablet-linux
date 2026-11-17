@@ -1,6 +1,6 @@
 [Unit]
 Description=Userspace driver for Gotop 08f2:6811 drawing tablets (VINSA 1060 Plus, 10moons G10, ...)
-Documentation=https://github.com/YOUR_GITHUB_USERNAME/gotop-t501-tablet-linux
+Documentation=https://github.com/SawabS/gotop-t501-tablet-linux
 After=graphical-session.target
 PartOf=graphical-session.target
 # Keep retrying forever while the tablet is unplugged.

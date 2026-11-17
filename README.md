@@ -2,7 +2,7 @@
 
 **Full-area, pressure-sensitive Linux support for the VINSA 1060 Plus, 10moons G10 / 1060 Plus, Multilaser MX002, Gotop T501 and other tablets built on the Gotop `08f2:6811` chip.**
 
-[![build](https://github.com/YOUR_GITHUB_USERNAME/gotop-t501-tablet-linux/actions/workflows/build.yml/badge.svg)](https://github.com/YOUR_GITHUB_USERNAME/gotop-t501-tablet-linux/actions/workflows/build.yml)
+[![build](https://github.com/SawabS/gotop-t501-tablet-linux/actions/workflows/build.yml/badge.svg)](https://github.com/SawabS/gotop-t501-tablet-linux/actions/workflows/build.yml)
 ![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Wayland + X11](https://img.shields.io/badge/Wayland%20%2B%20X11-supported-green)
 
@@ -82,7 +82,7 @@ Every tablet below reports USB ID **`08f2:6811`**. They share the chip and proto
 ### Quick install (recommended)
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/gotop-t501-tablet-linux.git
+git clone https://github.com/SawabS/gotop-t501-tablet-linux.git
 cd gotop-t501-tablet-linux
 ./install.sh
 ```
