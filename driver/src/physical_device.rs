@@ -10,6 +10,7 @@ pub struct PhysicalDevice {
     device: Device<GlobalContext>,
     device_handle: DeviceHandle<GlobalContext>,
     endpoint_address: u8,
+    interrupt_in_endpoints: Vec<u8>,
 }
 
 impl PhysicalDevice {
@@ -22,6 +23,7 @@ impl PhysicalDevice {
 
         Ok(PhysicalDevice {
             endpoint_address: 0,
+            interrupt_in_endpoints: Vec::new(),
             device_handle,
             device,
         })
@@ -48,6 +50,20 @@ impl PhysicalDevice {
                 .expect("Error claiming interface.");
 
             for endpoint_descriptor in interface_descriptor.endpoint_descriptors() {
+                if std::env::var_os("V1060P_DEBUG").is_some() {
+                    eprintln!(
+                        "USB iface={} endpoint=0x{:02x} type={:?} max_packet={}",
+                        iface_num,
+                        endpoint_descriptor.address(),
+                        endpoint_descriptor.transfer_type(),
+                        endpoint_descriptor.max_packet_size()
+                    );
+                }
+                if endpoint_descriptor.transfer_type() == TransferType::Interrupt
+                    && endpoint_descriptor.direction() == rusb::Direction::In
+                {
+                    self.interrupt_in_endpoints.push(endpoint_descriptor.address());
+                }
                 if endpoint_descriptor.transfer_type() == TransferType::Interrupt
                     && endpoint_descriptor.max_packet_size() == 64
                 {
@@ -67,6 +83,20 @@ impl PhysicalDevice {
         // Cambiado a Duration::ZERO para lectura no bloqueante
         self.device_handle
             .read_interrupt(self.endpoint_address, buffer, Duration::ZERO)
+    }
+
+    /// Interrupt-IN endpoints other than the main 64-byte data endpoint.
+    pub fn extra_endpoints(&self) -> Vec<u8> {
+        self.interrupt_in_endpoints
+            .iter()
+            .copied()
+            .filter(|&address| address != self.endpoint_address)
+            .collect()
+    }
+
+    /// Blocking read from any interrupt endpoint (used by debug capture).
+    pub fn read_endpoint(&self, address: u8, buffer: &mut [u8]) -> Result<usize, RusbError> {
+        self.device_handle.read_interrupt(address, buffer, Duration::ZERO)
     }
 
     pub fn set_full_mode(&mut self) -> &mut Self {

@@ -18,8 +18,9 @@ RestartSec=5
 # and add e.g.:
 #   [Service]
 #   Environment=V1060P_MODE=mouse
+#   Environment=V1060P_PRESSURE_REST=1550
 #   Environment=V1060P_PRESSURE_THRESHOLD=40
-#   Environment=V1060P_PRESSURE_SCALE=7
+#   Environment=V1060P_PRESSURE_SCALE=10
 
 [Install]
 WantedBy=graphical-session.target

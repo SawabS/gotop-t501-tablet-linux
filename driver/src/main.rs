@@ -196,6 +196,39 @@ fn main() {
     // "phone" area into full-area raw reporting mode.
     physical_device.init().set_full_mode();
 
+    // V1060P_DEBUG=1 prints raw packets (for debugging / adding new models).
+    let debug = std::env::var("V1060P_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0");
+    let started = std::time::Instant::now();
+    let physical_device = Arc::new(physical_device);
+
+    if debug {
+        // Also dump the other interrupt endpoints, which the driver doesn't
+        // decode, to see whether any buttons report there instead.
+        for endpoint in physical_device.extra_endpoints() {
+            let device = Arc::clone(&physical_device);
+            thread::spawn(move || {
+                let mut buffer = [0u8; 64];
+                loop {
+                    match device.read_endpoint(endpoint, &mut buffer) {
+                        Ok(len) => {
+                            let hex: Vec<String> =
+                                buffer[..len].iter().map(|b| format!("{b:02x}")).collect();
+                            eprintln!(
+                                "RAW2 t={:8.3} ep=0x{endpoint:02x} len={len:2} [{}]",
+                                started.elapsed().as_secs_f64(),
+                                hex.join(" ")
+                            );
+                        }
+                        Err(rusb::Error::Timeout)
+                        | Err(rusb::Error::Interrupted)
+                        | Err(rusb::Error::Overflow) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+    }
+
     // Compartir el dispatcher en un Mutex seguro entre hilos
     let dispatcher = Arc::new(Mutex::new(DeviceDispatcher::new()));
     let dispatcher_clone = Arc::clone(&dispatcher);
@@ -203,11 +236,34 @@ fn main() {
     // 2. HILO SECUNDARIO: Lector USB en segundo plano
     thread::spawn(move || {
         let mut data_reader = RawDataReader::new();
+        // In debug mode, print every packet whose first 16 bytes differ from
+        // the previous one.
+        let mut last_head = [0u8; 16];
         // read_interrupt() blocks until a packet arrives (timeout 0 = infinite in
         // libusb). Every evdev emit() already appends its own SYN_REPORT.
         loop {
             match physical_device.read_device_responses(&mut data_reader.data) {
-                Ok(_) => {
+                Ok(len) => {
+                    if debug {
+                        let head_len = len.min(16);
+                        let head = &data_reader.data[..head_len];
+                        if head != &last_head[..head_len] {
+                            let hex: Vec<String> = head.iter().map(|b| format!("{b:02x}")).collect();
+                            eprintln!(
+                                "RAW t={:8.3} len={len:2} [{}] x={} y={} p={} pen={} keys={:016b}",
+                                started.elapsed().as_secs_f64(),
+                                hex.join(" "),
+                                data_reader.x_axis(),
+                                data_reader.y_axis(),
+                                data_reader.pressure(),
+                                data_reader.data[9],
+                                (data_reader.data[12] as u16) << 8 | data_reader.data[11] as u16,
+                            );
+                            last_head = [0u8; 16];
+                            last_head[..head_len].copy_from_slice(head);
+                        }
+                    }
+
                     if let Ok(mut disp) = dispatcher_clone.lock() {
                         disp.dispatch(&data_reader);
                     }

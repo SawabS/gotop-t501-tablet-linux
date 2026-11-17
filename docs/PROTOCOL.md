@@ -33,15 +33,32 @@ Without step 4 the tablet keeps behaving like a generic HID digitiser with a sma
 
 Multi-byte values are **big-endian** (high byte first).
 
+Values below were confirmed with a step-by-step raw capture (`scripts/capture-raw.sh`) on a VINSA 1060 Plus.
+
 | Byte(s) | Field | Notes |
 |---|---|---|
-| 1–2 | X | ~0–4095 across the active area |
-| 3–4 | Y | ~0–4095 across the active area. **≥ 61000** (i.e. wrapped negative) when the pen is over the top media strip |
-| 5–6 | Pressure (inverted) | About **1300 at rest**, decreasing as you press. Driver uses `force = 1300 − raw` |
-| 9 | Pen buttons | `2` = none, `4` = barrel button 1, `6` = barrel button 2 |
-| 11 (low), 12 (high) | Express keys | 14-bit bitmask, **active low** (bit cleared = pressed). The driver ORs in `0xcc00` to mask unused high bits |
+| 0 | Report ID | Always `0x06` |
+| 1–2 | X | **0–4095**, full range reached at the left/right edges |
+| 3–4 | Y | **0–4095**, full range reached at the top/bottom edges. **61440–61640** (`0xF0xx`, i.e. wrapped negative) when the pen is over the top media strip |
+| 5–6 | Pressure (inverted) | **1550–1655 while hovering**, down to **~690–730** at full force. Driver uses `force = REST − raw` (REST default 1550) |
+| 7, 8 | Constant | Always `0x06`, `0x7d` |
+| 9 | Pen buttons | `2` = none, `4` = button 1 (closest to the tip), `6` = button 2 |
+| 10 | Status (not decoded) | Seen as `0x05`, `0x0a`, `0x0f`. `0x0a` is mostly hovering, `0x05` often (not always) touching. Not reliable enough to use as a touch flag |
+| 11 (low), 12 (high) | Express keys | 14-bit bitmask, **active low** (bit cleared = pressed). Idle = `0x33ff`. The driver ORs in `0xcc00` to mask unused bits |
+| 13–15 | Unknown | Vary with pen position, possibly tilt or sensor data |
+
+**When the pen is out of range**, the tablet stops streaming movement but still sends a packet whenever an express key changes. That packet repeats the **last (stale) position and pressure**, so the key bytes are the only thing that changes. Any de-duplication must compare the button bytes too.
+
+### Endpoints
+
+| Interface | Endpoint | Max packet | Traffic in full mode |
+|---|---|---|---|
+| 1 | `0x83` interrupt IN | 64 | **All** pen, express-key and media-strip data (the reports above) |
+| 2 | `0x85` interrupt IN | 8 | Nothing during a full capture (only used in the reduced default mode) |
 
 ### Express-key bit → key (VINSA 1060 Plus)
+
+Pressing the keys row by row (left, then right) produces bits `9, 12, 7, 8, 6, 13, 5, 0, 4, 1, 3, 2`.
 
 | Bit | Label on tablet | Emitted |
 |---|---|---|
@@ -60,7 +77,7 @@ Multi-byte values are **big-endian** (high byte first).
 
 ### Top media strip
 
-When Y ≥ 61000, the strip is split into 10 zones of 410 X-units each (`zone = clamp(X / 410, 0, 9)`). A "touch" is `raw pressure < 1200`.
+When Y ≥ 61000 the pen is over the strip. The tablet **snaps X to one of exactly 10 values**, one per icon: `200, 609, 1018, 1427, 1836, 2245, 2654, 3063, 3472, 3881` (200 + 409·n). The driver's `zone = clamp(X / 410, 0, 9)` maps each to the right icon. A "touch" is `raw < REST − 350` (1200 with defaults). Real taps measured 750–1060.
 
 | Zone | Key |
 |---|---|
@@ -86,6 +103,8 @@ When Y ≥ 61000, the strip is split into 10 zones of 410 X-units each (`zone = 
 ## Inspecting it yourself
 
 ```bash
+scripts/capture-raw.sh         # guided raw capture -> ~/tablet-raw.log (RAW lines = endpoint 0x83, RAW2 = others)
+V1060P_DEBUG=1 v1060p          # same raw dump, free-form (stop the service first)
 lsusb -v -d 08f2:6811          # descriptors, interfaces, endpoints
 sudo libinput list-devices     # the three virtual devices
 sudo libinput debug-events     # live events while you draw

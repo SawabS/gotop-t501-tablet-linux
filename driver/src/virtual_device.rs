@@ -16,10 +16,16 @@ use evdev::{
 /// | Variable                    | Values          | Default  |
 /// |-----------------------------|-----------------|----------|
 /// | `V1060P_MODE`               | tablet \| mouse | tablet   |
+/// | `V1060P_PRESSURE_REST`      | 1000..=2000     | 1550     |
 /// | `V1060P_PRESSURE_THRESHOLD` | 0..=600         | 40       |
-/// | `V1060P_PRESSURE_SCALE`     | 1..=40          | 7        |
+/// | `V1060P_PRESSURE_SCALE`     | 1..=40          | 10       |
+///
+/// Defaults are calibrated from a raw capture of a VINSA 1060 Plus: hovering
+/// reads 1550–1635 (never below 1550), the hardest press about 730. So a touch
+/// starts below 1510 and the hardest press reaches ~95% pressure.
 pub struct Config {
     pub start_in_mouse_mode: bool,
+    pub pressure_rest: i32,
     pub pressure_threshold: i32,
     pub pressure_scale: i32,
 }
@@ -41,8 +47,9 @@ impl Config {
 
         Config {
             start_in_mouse_mode,
+            pressure_rest: Self::env_i32("V1060P_PRESSURE_REST", 1550, 1000, 2000),
             pressure_threshold: Self::env_i32("V1060P_PRESSURE_THRESHOLD", 40, 0, 600),
-            pressure_scale: Self::env_i32("V1060P_PRESSURE_SCALE", 7, 1, 40),
+            pressure_scale: Self::env_i32("V1060P_PRESSURE_SCALE", 10, 1, 40),
         }
     }
 
@@ -124,6 +131,7 @@ pub struct DeviceDispatcher {
     // Pressure curve (see normalize_pressure_mode), configurable via env.
     pressure_threshold: i32,
     pressure_scale: i32,
+    pressure_rest: i32,
 
     // Tres dispositivos independientes para no confundir a Libinput/Wayland
     virtual_pen: VirtualDevice,
@@ -141,6 +149,13 @@ pub struct DeviceDispatcher {
     last_raw_usb_x: i32,
     last_raw_usb_y: i32,
     last_raw_usb_pressure: i32,
+    last_raw_usb_pen_buttons: u8,
+
+    // Last normalized pen pressure emitted (for interpolation / repeat check).
+    last_pen_pressure: i32,
+    // Mouse mode: skip the next relative delta (after mode switch / re-entry).
+    mouse_resync: bool,
+    last_mouse_motion_at: Option<std::time::Instant>,
     active_multimedia_key: Option<Key>,
 }
 
@@ -224,6 +239,7 @@ impl DeviceDispatcher {
 
             pressure_threshold: config.pressure_threshold,
             pressure_scale: config.pressure_scale,
+            pressure_rest: config.pressure_rest,
 
             virtual_keyboard: Self::virtual_keyboard_builder(&all_keyboard_keys).expect("Error virtual_keyboard"),
             virtual_mouse: Self::virtual_mouse_builder().expect("Error virtual_mouse"),
@@ -240,6 +256,10 @@ impl DeviceDispatcher {
             last_raw_usb_x: -1,
             last_raw_usb_y: -1,
             last_raw_usb_pressure: -1,
+            last_raw_usb_pen_buttons: 0,
+            last_pen_pressure: -1,
+            mouse_resync: true,
+            last_mouse_motion_at: None,
             active_multimedia_key: None,
         }
     }
@@ -252,17 +272,24 @@ impl DeviceDispatcher {
         let current_raw_y = raw_data.y_axis();
         let current_raw_pressure = raw_data.pressure();
 
-        // --- FILTRO DE DESCARTE ABSOLUTO ---
+        // Drop packets that are exact repeats (USB flood filter). Button bytes
+        // must be part of the comparison: with the pen away, the tablet keeps
+        // sending its last (stale) position, so a key press changes *only*
+        // the button bytes. Upstream compared position/pressure only, which
+        // silently dropped express keys (including B) in mouse mode.
         if current_raw_x == self.last_raw_usb_x
             && current_raw_y == self.last_raw_usb_y
             && current_raw_pressure == self.last_raw_usb_pressure
-            {
-                return;
-            }
+            && raw_data.pen_buttons() == self.last_raw_usb_pen_buttons
+            && raw_data.tablet_buttons_as_binary_flags() == self.tablet_last_raw_pressed_buttons
+        {
+            return;
+        }
 
-            self.last_raw_usb_x = current_raw_x;
+        self.last_raw_usb_x = current_raw_x;
         self.last_raw_usb_y = current_raw_y;
         self.last_raw_usb_pressure = current_raw_pressure;
+        self.last_raw_usb_pen_buttons = raw_data.pen_buttons();
 
         self.emit_pen_events(raw_data);
         self.emit_tablet_events(raw_data);
@@ -301,6 +328,7 @@ impl DeviceDispatcher {
             if i == 12 {
                 if state == Self::PRESSED {
                     self.is_mouse_mode = !self.is_mouse_mode;
+                    self.mouse_resync = true;
                     println!(
                         "{}",
                         gettext(if self.is_mouse_mode {
@@ -420,10 +448,21 @@ impl DeviceDispatcher {
         .build()
     }
 
-    fn normalize_pressure_mode(raw_pressure: i32, threshold: i32, scaling: i32) -> i32 {
-        let inverted_pressure = 1300 - raw_pressure;
-        if inverted_pressure <= threshold { 0 } else { ((inverted_pressure - threshold) * scaling).clamp(0, 8191) }
+    /// The sensor reads high at rest (~1550–1650 while hovering on a VINSA 1060
+    /// Plus) and drops as you press (~700 at full force).
+    /// force = rest − raw; pressure = (force − threshold) × scaling, 0..=8191.
+    fn normalize_pressure_mode(raw_pressure: i32, rest: i32, threshold: i32, scaling: i32) -> i32 {
+        let force = rest - raw_pressure;
+        if force <= threshold { 0 } else { ((force - threshold) * scaling).clamp(0, 8191) }
     }
+
+    /// Media-strip taps count as touching this far below the rest value.
+    const MEDIA_TOUCH_DEPTH: i32 = 350;
+    /// Mouse mode: only a firm press clicks (dead zone below the rest value).
+    const MOUSE_CLICK_THRESHOLD: i32 = 550;
+    /// A gap this long between packets in mouse mode means the pen left and
+    /// came back; don't turn the jump into one huge relative movement.
+    const MOUSE_REENTRY_GAP: std::time::Duration = std::time::Duration::from_millis(80);
 
 
     fn emit_pen_events(&mut self, raw_data: &RawDataReader) {
@@ -445,7 +484,7 @@ impl DeviceDispatcher {
         } else {
             // Si salimos de la zona multimedia, nos aseguramos de liberar cualquier botón enganchado
             if self.active_multimedia_key.is_some() {
-                self.process_multimedia_area(raw_data.x_axis(), 1300); // 1300 = Aire (libera)
+                self.process_multimedia_area(raw_data.x_axis(), self.pressure_rest); // rest = in the air (release)
             }
             self.last_valid_x = raw_data.x_axis();
         }
@@ -459,9 +498,14 @@ impl DeviceDispatcher {
 
         let normalized_pressure = if self.is_mouse_mode {
             // Mouse mode: high threshold so hovering never clicks by accident.
-            Self::normalize_pressure_mode(raw_data.pressure(), 300, 10)
+            Self::normalize_pressure_mode(raw_data.pressure(), self.pressure_rest, Self::MOUSE_CLICK_THRESHOLD, 10)
         } else {
-            Self::normalize_pressure_mode(raw_data.pressure(), self.pressure_threshold, self.pressure_scale)
+            Self::normalize_pressure_mode(
+                raw_data.pressure(),
+                self.pressure_rest,
+                self.pressure_threshold,
+                self.pressure_scale,
+            )
         };
 
         // Aquí es donde se mueven y hacen click los dispositivos virtuales de evdev
@@ -472,7 +516,20 @@ impl DeviceDispatcher {
     fn raw_pen_abs_to_pen_abs_events(&mut self, x_axis: i32, y_axis: i32, pressure: i32, is_multimedia_area: bool) {
         if self.is_mouse_mode {
             // --- MODO RATÓN RELATIVO DINÁMICO ---
-            if self.last_x != 2048 && !is_multimedia_area {
+            // Re-sync the reference point after a mode switch or when the pen
+            // re-enters range, instead of jumping by the whole distance.
+            let now = std::time::Instant::now();
+            if self
+                .last_mouse_motion_at
+                .is_none_or(|at| now.duration_since(at) > Self::MOUSE_REENTRY_GAP)
+            {
+                self.mouse_resync = true;
+            }
+            self.last_mouse_motion_at = Some(now);
+
+            if self.mouse_resync {
+                self.mouse_resync = false;
+            } else if !is_multimedia_area {
 
                 let rel_x = ((x_axis - self.last_x) as f32 * self.mouse_area_scale * 12.0).round() as i32;
                 let rel_y = ((y_axis - self.last_y) as f32 * self.mouse_area_scale * 12.0).round() as i32;
@@ -492,15 +549,15 @@ impl DeviceDispatcher {
             let tx = x_axis;
             let ty = y_axis.clamp(0, 4095);
 
-            // CORRECCIÓN DEL FILTRO
-            if tx == self.last_raw_usb_x && ty == self.last_raw_usb_y && pressure == self.last_raw_usb_pressure {
+            // Nothing changed for the pen: don't re-emit.
+            if tx == self.last_x && ty == self.last_y && pressure == self.last_pen_pressure {
                 return;
             }
 
             let dx = tx - self.last_x;
             let dy = ty - self.last_y;
             let max_gap = dx.abs().max(dy.abs());
-            let last_press = if self.last_raw_usb_pressure == -1 { pressure } else { self.last_raw_usb_pressure };
+            let last_press = if self.last_pen_pressure == -1 { pressure } else { self.last_pen_pressure };
             let d_press = pressure - last_press;
 
             let allowed_step = 8;
@@ -527,10 +584,9 @@ impl DeviceDispatcher {
                                           InputEvent::new(EventType::ABSOLUTE, AbsoluteAxisType::ABS_PRESSURE.0, pressure),
             ]);
 
-            // Guardar el estado usando los nombres correctos
-            self.last_raw_usb_x = tx;
-            self.last_raw_usb_y = ty;
-            self.last_raw_usb_pressure = pressure;
+            // Pen state (normalized). Kept separate from the raw last_raw_usb_*
+            // values used by the flood filter; upstream mixed the two.
+            self.last_pen_pressure = pressure;
             self.last_x = tx;
             self.last_y = ty;
         }
@@ -609,7 +665,7 @@ impl DeviceDispatcher {
 
     fn process_multimedia_area(&mut self, x: i32, pressure: i32) {
 
-        let is_touching = pressure < 1200;
+        let is_touching = pressure < self.pressure_rest - Self::MEDIA_TOUCH_DEPTH;
 
         if is_touching {
             if self.active_multimedia_key.is_some() {

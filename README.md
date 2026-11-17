@@ -237,8 +237,9 @@ Add, for example:
 ```ini
 [Service]
 Environment=V1060P_MODE=tablet
+Environment=V1060P_PRESSURE_REST=1550
 Environment=V1060P_PRESSURE_THRESHOLD=40
-Environment=V1060P_PRESSURE_SCALE=7
+Environment=V1060P_PRESSURE_SCALE=10
 ```
 
 Then `systemctl --user restart gotop-tablet`.
@@ -246,18 +247,20 @@ Then `systemctl --user restart gotop-tablet`.
 | Variable | Range | Default | Meaning |
 |---|---|---|---|
 | `V1060P_MODE` | `tablet` / `mouse` | `tablet` | Mode at startup |
-| `V1060P_PRESSURE_THRESHOLD` | 0–600 | `40` | Dead zone. **Lower** = lighter touches register (too low may click while hovering) |
-| `V1060P_PRESSURE_SCALE` | 1–40 | `7` | Curve steepness. **Lower** = softer, needs more force for full pressure. **Higher** = reaches full pressure sooner |
+| `V1060P_PRESSURE_REST` | 1000–2000 | `1550` | Raw sensor value with the pen in the air. **Lower it** if the pen draws while hovering |
+| `V1060P_PRESSURE_THRESHOLD` | 0–600 | `40` | Dead zone below `REST`. **Lower** = lighter touches register |
+| `V1060P_PRESSURE_SCALE` | 1–40 | `10` | Curve steepness. **Lower** = needs more force for full pressure. **Higher** = reaches full pressure sooner |
+| `V1060P_DEBUG` | `1` | off | Print raw USB packets (see [Contributing](#contributing)) |
 
-How pressure is calculated (the sensor reads about 1300 at rest and drops as you press):
+How pressure is calculated (the sensor reads high in the air and drops as you press):
 
 ```
-force    = 1300 − raw
-pressure = 0                                    if force ≤ THRESHOLD
+force    = REST − raw
+pressure = 0                                       if force ≤ THRESHOLD
          = min((force − THRESHOLD) × SCALE, 8191)  otherwise
 ```
 
-Upstream's original values were `THRESHOLD=20`, `SCALE=12` (harder, reaches full pressure sooner). Invalid values are ignored with a warning in the log.
+The defaults come from a raw capture of a VINSA 1060 Plus: hovering reads **1550–1635** (never lower), the hardest press about **730**. So a touch registers below 1510, and the hardest press reaches about 95%. Your unit may differ slightly. To measure it, run `scripts/capture-raw.sh` and look at the `p=` values. Upstream assumed the sensor rests at 1300, which lost the lightest ~250 units of pressure and topped out around 45%. Invalid values are ignored with a warning in the log.
 
 ---
 
@@ -381,7 +384,9 @@ Start here; most problems show up in its output:
 | `v1060p` uses ~100% CPU | You're running an old upstream build with the event-loop bug. Rebuild from this repo. |
 | No pressure in GIMP | *Edit → Input Devices*: set the "Wacom HID 0357 Pen" device to **Screen** mode. |
 | No pressure in Krita | Check that the brush preset has *Size → Pressure* enabled, and that the global curve in *Settings → Configure Krita → Tablet settings* isn't flat. Then tune `V1060P_PRESSURE_THRESHOLD` / `SCALE`. |
-| Light strokes don't register / hovering clicks | Lower / raise `V1060P_PRESSURE_THRESHOLD` (see [Configuration](#configuration)). |
+| Light strokes don't register | Lower `V1060P_PRESSURE_THRESHOLD` (see [Configuration](#configuration)). |
+| Pen draws while hovering | Your sensor rests lower than 1550. Check the `p=` values from `scripts/capture-raw.sh` and set `V1060P_PRESSURE_REST` just below the lowest hover value. |
+| Express keys or B stop working | You're on an old build with the flood-filter bug. Rebuild from this repo. |
 | No tray icon on GNOME | GNOME needs the *AppIndicator and KStatusNotifierItem Support* extension. The driver works fine without it. |
 | `[` / `]` type the wrong character | Keyboard layout differences; see the [layout notes](docs/UPSTREAM_README.md#-brush-size-button-configuration-----for-other-languages-français-deutsch-italiano). |
 | Build fails: `edition2024` / `feature not stabilized` | Your Rust is older than 1.85: `rustup update stable`. |
@@ -411,9 +416,13 @@ This stops and removes the service, the binary, translations, launcher, udev rul
 Compared with upstream `v3.0.2` (details in [CHANGELOG.md](CHANGELOG.md)):
 
 - **Fixed ~100% CPU usage.** The tray event loop's 100 ms timer was set only once, so after the first tick it woke up continuously. It's now re-armed every iteration. Measured on a VINSA 1060 Plus: about 95% → 0% CPU.
+- **Fixed express keys being dropped.** With the pen away, the tablet keeps reporting its last position, so a key press changes only the button bytes. The flood filter compared position and pressure only, so in mouse mode it threw these packets away. That included **B**, so you could get stuck in mouse mode. Confirmed by replaying a raw capture through the old logic: 10 of 12 keys lost, and 0 after the fix.
+- **Pressure calibrated from real data.** Hardest press goes from about 45% to about 95%, and light strokes register sooner. See [Configuration](#configuration).
+- **No more pointer jump in mouse mode** after switching modes or lifting the pen and putting it down elsewhere.
 - **Fixed pen barrel buttons in tablet mode.** They were looked up in the express-key table and emitted keys the virtual pen never registered, so they did nothing. They now send `BTN_STYLUS` / `BTN_STYLUS2`.
+- **Raw debug mode** (`V1060P_DEBUG=1`) and a guided `scripts/capture-raw.sh`, for diagnosing problems and adding new models.
 - **Hot-plug and clean errors.** A missing tablet or permission problem gives a clear message and exit code 1 instead of a panic and core dump. Unplugging exits cleanly instead of silently retrying forever, so systemd restarts the driver.
-- **Starts in tablet mode** by default. Mode and pressure curve are configurable through `V1060P_MODE`, `V1060P_PRESSURE_THRESHOLD` and `V1060P_PRESSURE_SCALE`.
+- **Starts in tablet mode** by default. Mode and pressure curve are configurable through `V1060P_*` environment variables.
 - The tray icon shows the correct mode at startup.
 - **Safer permissions.** A `uaccess` udev rule replaces world-writable `MODE="0666"` on all input devices.
 - **One-command install/uninstall** for Fedora, Debian/Ubuntu, Arch and openSUSE, a systemd user service, uinput autoload, a diagnostics script, CI builds, and these docs.
@@ -435,7 +444,7 @@ Compared with upstream `v3.0.2` (details in [CHANGELOG.md](CHANGELOG.md)):
 ## Contributing
 
 - **Device reports** are the most useful contribution right now: [open one](../../issues/new?template=device-report.md).
-- **Another model with a different layout?** Run the driver in a terminal and share which raw button IDs and coordinates your keys produce, so we can add a profile.
+- **Something not working, or a model with a different layout?** Run `scripts/capture-raw.sh`. It walks you through 10 short steps (corners, pressure, pen buttons, every express key, the media strip) and writes a marked log of raw USB packets to `~/tablet-raw.log`. Attach that log to your issue. It's how this fork's express-key and pressure bugs were found.
 - **Translations:** edit or add `driver/po/<lang>.po`, then build it with `msgfmt -o driver/locale/<lang>/LC_MESSAGES/v1060p.mo driver/po/<lang>.po`.
 - **Code:** run `cargo build --release --locked` in `driver/` before opening a PR. CI builds every push and runs `shellcheck` on the scripts.
 

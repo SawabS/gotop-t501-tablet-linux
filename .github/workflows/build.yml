@@ -33,4 +33,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck install.sh uninstall.sh scripts/diagnose.sh
+        run: shellcheck install.sh uninstall.sh scripts/diagnose.sh scripts/capture-raw.sh
