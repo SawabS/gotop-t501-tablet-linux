@@ -1,0 +1,8 @@
+#!/bin/sh
+
+# ph_* are place holders to be replaced by install.sh
+export USER=ph_user
+export HOME=ph_home
+groups=$(id -Gn ph_user | tr ' ' ':')
+svdir=ph_svdir
+exec chpst -u $USER:$groups runsvdir $svdir

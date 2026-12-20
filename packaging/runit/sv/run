@@ -1,0 +1,46 @@
+#!/bin/sh
+exec 2>&1
+
+# ph_* are placeholders replaced by install.sh
+export HOME="ph_home"
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+# Wait for udev to settle
+udevadm settle --timeout=5 || true
+
+# Detect Wayland or X11 display if not already set
+i=0
+while [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ] && [ "$i" -lt 20 ]; do
+  for sock in "$XDG_RUNTIME_DIR"/wayland-[0-9]*; do
+    if [ -S "$sock" ]; then
+      export WAYLAND_DISPLAY="${sock##*/}"
+      break
+    fi
+  done
+
+  if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    for sock in /tmp/.X11-unix/X*; do
+      if [ -S "$sock" ]; then
+        export DISPLAY=":${sock##*/X}"
+        export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+        break
+      fi
+    done
+  fi
+
+  [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && break
+  sleep 3
+  i=$((i + 1))
+done
+
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+  echo "No graphical display found after 60s" >&2
+  exit 1
+fi
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+
+exec ph_v1060p
